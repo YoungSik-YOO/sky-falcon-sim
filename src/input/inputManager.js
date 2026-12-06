@@ -29,13 +29,15 @@ export class InputManager {
     this.gyroBaseGamma = null;
     this.gyroPitch = 0;
     this.gyroRoll = 0;
+    this._lastGyroOrientationKey = null;
 
-    // 단발 키 이벤트 콜백
+    // 단발 키 이벤트 및 상태 조회 콜백
     this.callbacks = {
       onToggleAutopilot: null,
       onCycleCamera: null,
       onTogglePause: null,
-      onUserGesture: null
+      onUserGesture: null,
+      isPlaying: null
     };
 
     this._onKeyDown = this._handleKeyDown.bind(this);
@@ -74,7 +76,7 @@ export class InputManager {
       });
 
       const endStick = (e) => {
-        if (e.pointerId !== this.stickPointerId) return;
+        if (e && e.type !== 'lostpointercapture' && e.pointerId !== this.stickPointerId) return;
         this.stickPointerId = null;
         this.stickX = 0;
         this.stickY = 0;
@@ -82,6 +84,7 @@ export class InputManager {
       };
       zone.addEventListener('pointerup', endStick);
       zone.addEventListener('pointercancel', endStick);
+      zone.addEventListener('lostpointercapture', endStick);
     }
 
     // 스로틀 슬라이더
@@ -211,31 +214,41 @@ export class InputManager {
   _handleKeyDown(e) {
     this._notifyGesture();
     const code = e.code;
+    const playing = this.callbacks.isPlaying ? Boolean(this.callbacks.isPlaying()) : true;
+    const target = e.target;
+    const inModal = Boolean(target && typeof target.closest === 'function' && target.closest('.modal-screen:not(.hidden)'));
 
-    // 비행 조작 키 브라우저 스크롤 방지
+    // 비행 조작 키 브라우저 스크롤 및 포커스 버튼 오작동 방지
     if (
-      code === 'Space' ||
-      code === 'ArrowUp' ||
-      code === 'ArrowDown' ||
-      code === 'ArrowLeft' ||
-      code === 'ArrowRight'
+      playing &&
+      !inModal &&
+      (code === 'Space' ||
+        code === 'Enter' ||
+        code === 'ArrowUp' ||
+        code === 'ArrowDown' ||
+        code === 'ArrowLeft' ||
+        code === 'ArrowRight')
     ) {
       e.preventDefault();
     }
 
     if (!this.keys.has(code)) {
-      if (code === 'KeyG' || code === 'KeyP') {
-        this.callbacks.onToggleAutopilot?.();
-      } else if (code === 'KeyC') {
-        this.callbacks.onCycleCamera?.();
-      } else if (code === 'Escape') {
+      if (code === 'Escape') {
         this.callbacks.onTogglePause?.();
-      } else if (code === 'KeyF' || code === 'Enter') {
-        this.touchMissileQueued = true;
+      } else if (playing && !inModal) {
+        if (code === 'KeyG' || code === 'KeyP') {
+          this.callbacks.onToggleAutopilot?.();
+        } else if (code === 'KeyC') {
+          this.callbacks.onCycleCamera?.();
+        } else if (code === 'KeyF' || code === 'Enter') {
+          this.touchMissileQueued = true;
+        }
       }
     }
 
-    this.keys.add(code);
+    if (playing && !inModal) {
+      this.keys.add(code);
+    }
   }
 
   _handleKeyUp(e) {
@@ -262,11 +275,18 @@ export class InputManager {
     this.reset();
   }
 
+  recalibrateGyro() {
+    this.gyroBaseBeta = null;
+    this.gyroBaseGamma = null;
+    this.gyroPitch = 0;
+    this.gyroRoll = 0;
+    this._lastGyroOrientationKey = null;
+  }
+
   async toggleGyro() {
     if (this.gyroEnabled) {
       this.gyroEnabled = false;
-      this.gyroPitch = 0;
-      this.gyroRoll = 0;
+      this.recalibrateGyro();
       window.removeEventListener('deviceorientation', this._onDeviceOrientation);
       return { enabled: false, reason: 'disabled' };
     }
@@ -275,18 +295,17 @@ export class InputManager {
       return { enabled: false, reason: 'unsupported' };
     }
 
-    // iOS 13+ 권한 요청 처리
+    // iOS 13+ 권한 요청 처리 (Chromium의 'prompt' 상태는 거부로 오인하지 않음)
     if (typeof window.DeviceOrientationEvent.requestPermission === 'function') {
       try {
         const res = await window.DeviceOrientationEvent.requestPermission();
-        if (res !== 'granted') return { enabled: false, reason: 'denied' };
+        if (res === 'denied') return { enabled: false, reason: 'denied' };
       } catch {
         return { enabled: false, reason: 'denied' };
       }
     }
 
-    this.gyroBaseBeta = null;
-    this.gyroBaseGamma = null;
+    this.recalibrateGyro();
     this.gyroEnabled = true;
     window.addEventListener('deviceorientation', this._onDeviceOrientation);
     return { enabled: true, reason: 'enabled' };
@@ -298,6 +317,7 @@ export class InputManager {
 
     const angle = window.screen?.orientation?.angle ?? window.orientation ?? 0;
     const isLandscape = window.innerWidth > window.innerHeight;
+    const orientKey = `${isLandscape ? 'L' : 'P'}:${angle}`;
     let rawPitch;
     let rawRoll;
     if (isLandscape) {
@@ -310,15 +330,23 @@ export class InputManager {
       rawRoll = e.gamma;
     }
 
-    if (this.gyroBaseBeta === null) {
+    if (this.gyroBaseBeta === null || this._lastGyroOrientationKey !== orientKey) {
       this.gyroBaseBeta = rawPitch;
       this.gyroBaseGamma = rawRoll;
+      this._lastGyroOrientationKey = orientKey;
+      this.gyroPitch = 0;
+      this.gyroRoll = 0;
+      return;
     }
 
-    const dPitch = (rawPitch - this.gyroBaseBeta) / 28;
-    const dRoll = (rawRoll - this.gyroBaseGamma) / 30;
-    this.gyroPitch = Math.max(-1, Math.min(1, dPitch));
-    this.gyroRoll = Math.max(-1, Math.min(1, dRoll));
+    const applyDeadzone = (deg, span, deadzoneDeg = 3.2) => {
+      if (Math.abs(deg) <= deadzoneDeg) return 0;
+      const adjusted = Math.sign(deg) * (Math.abs(deg) - deadzoneDeg);
+      return Math.max(-1, Math.min(1, adjusted / span));
+    };
+
+    this.gyroPitch = applyDeadzone(rawPitch - this.gyroBaseBeta, 26);
+    this.gyroRoll = applyDeadzone(rawRoll - this.gyroBaseGamma, 28);
   }
 
   setThrottle(val) {
@@ -360,9 +388,11 @@ export class InputManager {
     // 조이스틱 입력: 위로 밀면 stickY < 0 -> 직관 모드에서 +pitch(상승)
     const stickPitch = -this.stickY;
     const stickRoll = this.stickX;
+    const gyroP = this.gyroEnabled ? this.gyroPitch : 0;
+    const gyroR = this.gyroEnabled ? this.gyroRoll : 0;
 
-    let pitch = Math.max(-1, Math.min(1, keyPitch + stickPitch + (this.gyroEnabled ? this.gyroPitch : 0)));
-    const roll = Math.max(-1, Math.min(1, keyRoll + stickRoll + (this.gyroEnabled ? this.gyroRoll : 0)));
+    let pitch = Math.max(-1, Math.min(1, keyPitch + stickPitch + gyroP));
+    const roll = Math.max(-1, Math.min(1, keyRoll + stickRoll + gyroR));
 
     if (this.invertPitch) {
       pitch = -pitch;
@@ -373,7 +403,11 @@ export class InputManager {
     this.touchMissileQueued = false;
     const boost = this.touchBoost || this.keys.has('KeyB');
 
-    const hasManualSteering = Math.abs(pitch) > 0.08 || Math.abs(roll) > 0.08 || Math.abs(keyYaw) > 0.08;
+    // 키보드/조이스틱은 즉각 수동 전환, 자이로는 손떨림 방지를 위해 의도적 기울기(>0.35)일 때만 자동비행 해제
+    const directSteering =
+      Math.abs(keyPitch + stickPitch) > 0.08 || Math.abs(keyRoll + stickRoll) > 0.08 || Math.abs(keyYaw) > 0.08;
+    const deliberateGyroSteering = this.gyroEnabled && (Math.abs(gyroP) > 0.35 || Math.abs(gyroR) > 0.35);
+    const hasManualSteering = directSteering || deliberateGyroSteering;
 
     return {
       pitch,

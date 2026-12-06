@@ -16,8 +16,8 @@ export class HudRenderer {
 
   resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.width = window.innerWidth;
-    this.height = window.innerHeight;
+    this.width = this.canvas.clientWidth || window.innerWidth;
+    this.height = this.canvas.clientHeight || window.innerHeight;
     this.canvas.width = Math.floor(this.width * dpr);
     this.canvas.height = Math.floor(this.height * dpr);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -69,32 +69,55 @@ export class HudRenderer {
       ctx.fillRect(0, 0, w, h);
     }
 
-    // 2. 인공 수평의 & 피치 래더 (기울기/상승각 60fps 부드러운 표현)
-    const ladderRadius = isShort ? 62 : w <= 380 ? 70 : compact ? 78 : 122;
+    // 2. 상단 방위 나침반 테이프 위치 계산 (DOM 헤더·액션 버튼·배너와 절대 겹치지 않도록 배치)
+    const tapeW = w <= 340 ? 136 : compact ? 156 : 236;
+    const headerBottom = hudLayout.headerBottom || (isPortrait ? 150 : 96);
+    const topActionsBottom = hudLayout.topActionsBottom || 44;
+    const missionRight = hudLayout.missionRight || 0;
+    const topActionsLeft = hudLayout.topActionsLeft ?? w;
+    const bannersTop = hudLayout.bannersTop;
+
+    const fitsTopCenterGap =
+      !isPortrait &&
+      !isShort &&
+      cx - tapeW * 0.5 >= missionRight + 12 &&
+      cx + tapeW * 0.5 <= topActionsLeft - 12 &&
+      (!bannersTop || bannersTop >= 54);
+
+    const fitsShortMidGap =
+      isShort &&
+      cx - tapeW * 0.5 >= missionRight + 8 &&
+      (!bannersTop || bannersTop >= topActionsBottom + 40);
+
+    const compassY = fitsTopCenterGap
+      ? 32
+      : fitsShortMidGap
+        ? topActionsBottom + 19
+        : headerBottom + 20;
+
+    // 3. 인공 수평의 & 피치 래더 (나침반 아래 여백에 맞춰 안전 반경 자동 보정)
+    const baseLadderRadius = isShort ? 62 : w <= 380 ? 68 : compact ? 76 : 122;
+    const maxSafeRadius = Math.max(42, Math.floor(cy - (compassY + 22)));
+    const ladderRadius = Math.min(baseLadderRadius, maxSafeRadius);
     this._drawArtificialHorizon(ctx, cx, cy, aircraft, compact, isCockpit, hudColor, hudDim, ladderRadius);
 
-    // 3. 중앙 조준 십자선 (Boresight Reticle)
+    // 4. 중앙 조준 십자선 (Boresight Reticle)
     this._drawCenterReticle(ctx, cx, cy, hudColor, isCockpit);
 
-    // 4. 상단 방위 나침반 테이프 (DOM 헤더·액션 버튼·배너와 겹치지 않는 위치 자동 계산)
-    const compassY = isPortrait
-      ? Math.min(cy - ladderRadius - 24, Math.max(hudLayout.headerBottom || 150, 118) + 18)
-      : isShort
-        ? Math.min(cy - ladderRadius - 22, (hudLayout.topActionsBottom || 42) + 20)
-        : 32;
+    // 5. 상단 방위 나침반 렌더링
     const smoothHeadingDeg =
       Number.isFinite(aircraft.telemetry.headingRad)
         ? ((aircraft.telemetry.headingRad * 180) / Math.PI + 360) % 360
         : aircraft.telemetry.headingDeg;
-    this._drawCompassTape(ctx, cx, compassY, smoothHeadingDeg, compact, hudColor);
+    this._drawCompassTape(ctx, cx, compassY, smoothHeadingDeg, compact, hudColor, tapeW);
 
-    // 5. 좌/우 속도 & 고도 HUD 수치 브래킷
+    // 6. 좌/우 속도 & 고도 HUD 수치 브래킷
     this._drawFlightTapes(ctx, w, cx, cy, aircraft, compact, hudColor, hudDim, ladderRadius);
 
-    // 6. 3D 목표 마커, 락온 다이아몬드 & 화면 외곽 유도 화살표
+    // 7. 3D 목표 마커, 락온 다이아몬드 & 화면 외곽 유도 화살표
     this._drawTargetMarkers(ctx, w, h, aircraft, combat, sceneManager, options.activeTarget, compact, hudLayout);
 
-    // 7. 미니 레이더 (상단 액션 바 아래, 하단 무장 버튼 위쪽 빈 공간에 배치)
+    // 8. 미니 레이더 (상단 헤더/액션 바 아래, 하단 무장 버튼 위쪽 빈 공간에 배치)
     this._drawMiniRadar(ctx, w, h, aircraft, combat, compact, isShort, isPortrait, hudColor, hudLayout);
 
     // 8. 음속 돌파 배너
@@ -222,8 +245,7 @@ export class HudRenderer {
     ctx.restore();
   }
 
-  _drawCompassTape(ctx, cx, y, headingDeg, compact, color) {
-    const tapeW = compact ? 156 : 236;
+  _drawCompassTape(ctx, cx, y, headingDeg, compact, color, tapeW = compact ? 156 : 236) {
     const pxPerDeg = tapeW / 90; // 90도 시야 표시
 
     this.lastLayout.compass = {
@@ -451,12 +473,13 @@ export class HudRenderer {
   }
 
   _drawMiniRadar(ctx, w, h, aircraft, combat, compact, isShort, isPortrait, color, hudLayout = {}) {
-    const r = isShort ? 30 : compact ? 33 : 48;
+    const r = isShort ? 30 : w <= 340 ? 29 : compact ? 33 : 48;
     const cx = w - r - (compact ? 10 : 18);
-    const topAnchor = isPortrait
-      ? Math.max(hudLayout.headerBottom || 156, 130)
-      : Math.max(hudLayout.topActionsBottom || 46, 44);
-    const rawCy = topAnchor + r + (isShort ? 8 : 14);
+    const topAnchor =
+      isPortrait || (!isShort && w < 820)
+        ? Math.max(hudLayout.headerBottom || 156, 110)
+        : Math.max(hudLayout.topActionsBottom || 46, 44);
+    const rawCy = topAnchor + r + (isShort ? 8 : 12);
     const bottomLimit = (hudLayout.bottomControlsTop || h - 140) - r - 8;
     const cy = Math.min(rawCy, Math.max(topAnchor + r + 4, bottomLimit));
     const radarRange = 2200;

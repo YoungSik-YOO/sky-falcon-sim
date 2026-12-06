@@ -55,7 +55,10 @@ body {
 /* ==================== 인게임 HUD 레이어 ==================== */
 .hud-ui {
   position: fixed;
-  inset: 0;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 100dvh;
   z-index: 10;
   pointer-events: none;
   display: flex;
@@ -806,7 +809,15 @@ body {
 
 @media (max-width: 540px) {
   .hud-ui {
-    padding: calc(8px + var(--safe-top)) calc(8px + var(--safe-right)) calc(10px + var(--safe-bottom)) calc(8px + var(--safe-left));
+    padding: calc(6px + var(--safe-top)) calc(8px + var(--safe-right)) calc(8px + var(--safe-bottom)) calc(8px + var(--safe-left));
+  }
+
+  .hud-header-stack {
+    gap: 4px;
+  }
+
+  .hud-banners {
+    gap: 3px;
   }
 
   .modal-card {
@@ -824,11 +835,33 @@ body {
 
   .hud-top {
     flex-wrap: wrap;
+    gap: 5px;
   }
 
   .mission-card {
     max-width: 100%;
     flex: 1 1 180px;
+    padding: 6px 10px;
+  }
+
+  .top-actions {
+    gap: 4px;
+  }
+
+  .pill-btn {
+    padding: 5px 8px;
+    font-size: 10.5px;
+  }
+
+  .icon-btn {
+    padding: 5px 8px;
+    font-size: 12px;
+  }
+
+  .autopilot-banner,
+  .alert-banner {
+    font-size: 10.5px;
+    padding: 3px 10px;
   }
 
   .controls-layer {

@@ -1,14 +1,14 @@
 """
 Headless Chromium(Playwright) 기반 데스크톱 & 스마트폰 반응형 E2E 검증 스크립트.
-빌드된 dist/ 정적 서버를 임시 기동하고, 검증 종료 후 서버와 브라우저를 반드시 정리한다.
+기본적으로 빌드된 dist/ 정적 서버를 임시 기동해 검증하며, --url 인자로 배포된 HTTPS URL도 동일하게 검증할 수 있다.
 """
+import argparse
 import functools
 import http.server
 import os
 import socketserver
 import sys
 import threading
-import time
 from playwright.sync_api import sync_playwright
 
 DIST_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "dist"))
@@ -85,28 +85,40 @@ def assert_no_hud_overlaps(page, vp_label):
             f"[{vp_label}] DOM overlap between {a} ({boxes.get(a)}) and {b} ({boxes.get(b)})"
         )
 
-    # 2. Canvas 미니 레이더와 상단/하단 DOM 컨트롤 비겹침 검증
+    # 2. Canvas 미니 레이더와 상단/하단 DOM 컨트롤·배너 비겹침 검증
     if radar:
-        for sel in [".mission-card", ".top-actions", "#btn-cannon", "#btn-missile", "#btn-boost", "#joystick-zone"]:
+        for sel in [
+            ".mission-card",
+            ".top-actions",
+            "#alert-banner",
+            "#autopilot-banner",
+            "#btn-cannon",
+            "#btn-missile",
+            "#btn-boost",
+            "#joystick-zone",
+        ]:
             assert not boxes_overlap(radar, boxes.get(sel), pad=2), (
                 f"[{vp_label}] Mini radar ({radar}) overlaps {sel} ({boxes.get(sel)})"
             )
 
-    # 3. Canvas 나침반과 미션 카드·액션 버튼 비겹침 검증
+    # 3. Canvas 나침반과 미션 카드·액션 버튼·배너 비겹침 검증
     if compass:
-        for sel in [".mission-card", ".top-actions"]:
+        for sel in [".mission-card", ".top-actions", "#alert-banner", "#autopilot-banner"]:
             assert not boxes_overlap(compass, boxes.get(sel), pad=2), (
                 f"[{vp_label}] Compass ({compass}) overlaps {sel} ({boxes.get(sel)})"
             )
 
 
-def run_tests():
-    if not os.path.isdir(DIST_DIR):
-        print(f"ERROR: dist directory not found at {DIST_DIR}", file=sys.stderr)
-        sys.exit(1)
-
-    httpd, port = start_temp_server()
-    url = f"http://127.0.0.1:{port}/index.html"
+def run_tests(target_url=None):
+    httpd = None
+    if target_url:
+        url = target_url
+    else:
+        if not os.path.isdir(DIST_DIR):
+            print(f"ERROR: dist directory not found at {DIST_DIR}", file=sys.stderr)
+            sys.exit(1)
+        httpd, port = start_temp_server()
+        url = f"http://127.0.0.1:{port}/index.html"
     errors = []
 
     try:
@@ -160,6 +172,19 @@ def run_tests():
                 # Cycle camera -> cockpit -> far -> chase
                 page.click("#btn-camera")
                 assert page.evaluate("() => window.__SKY_FALCON__.getState().cameraMode") == "cockpit"
+
+                # Pressing Enter after clicking HUD button must fire missile without re-triggering camera button
+                ammo_enter_before = page.locator("#missile-count").inner_text()
+                page.keyboard.press("Enter")
+                page.wait_for_function(
+                    "(prev) => document.getElementById('missile-count').textContent !== prev",
+                    arg=ammo_enter_before,
+                    timeout=5000,
+                )
+                assert page.evaluate("() => window.__SKY_FALCON__.getState().cameraMode") == "cockpit", (
+                    "Enter key collided with previously clicked #btn-camera"
+                )
+
                 page.click("#btn-camera")
                 assert page.evaluate("() => window.__SKY_FALCON__.getState().cameraMode") == "far"
                 page.click("#btn-camera")
@@ -173,7 +198,8 @@ def run_tests():
                 assert s2["autopilot"] is False, "Manual steering should seamlessly disable autopilot"
                 assert s2["telemetry"]["bankDeg"] > 2, f"Expected right bank on KeyD, got {s2['telemetry']}"
 
-                # Fire missile & boost
+                # Fire missile via KeyF once simulation cooldown finishes
+                page.wait_for_function("() => window.__SKY_FALCON__.getState().missileCooldown <= 0", timeout=10000)
                 ammo_before = page.locator("#missile-count").inner_text()
                 page.keyboard.press("KeyF")
                 page.wait_for_function(
@@ -184,11 +210,31 @@ def run_tests():
                 ammo_after = page.locator("#missile-count").inner_text()
                 assert ammo_before != ammo_after, f"Missile ammo did not decrease: {ammo_before} -> {ammo_after}"
 
-                # Pause & Resume
+                # Pause & Resume via focused button + Enter must NOT fire a missile
+                page.wait_for_function("() => window.__SKY_FALCON__.getState().missileCooldown <= 0", timeout=10000)
                 page.click("#btn-pause")
                 assert page.evaluate("() => window.__SKY_FALCON__.getState().phase") == "paused"
-                page.click("#btn-resume")
+                ammo_pause = page.locator("#missile-count").inner_text()
+                page.locator("#btn-resume").focus()
+                page.keyboard.press("Enter")
+                page.wait_for_timeout(250)
                 assert page.evaluate("() => window.__SKY_FALCON__.getState().phase") == "playing"
+                assert page.locator("#missile-count").inner_text() == ammo_pause, (
+                    "Resuming pause via Enter unintentionally fired a missile"
+                )
+
+                # Verify lostpointercapture resets virtual joystick cleanly
+                page.evaluate("""() => {
+                    const joy = document.getElementById('joystick-zone');
+                    const jr = joy.getBoundingClientRect();
+                    joy.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 99, clientX: jr.left + jr.width/2, clientY: jr.top + jr.height/2, bubbles: true, cancelable: true }));
+                    joy.dispatchEvent(new PointerEvent('pointermove', { pointerId: 99, clientX: jr.left + jr.width/2 + 40, clientY: jr.top + jr.height/2, bubbles: true, cancelable: true }));
+                    joy.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 99, bubbles: true }));
+                }""")
+                knob_t = page.evaluate("() => document.getElementById('joystick-knob').style.transform")
+                assert knob_t in ("translate(0px, 0px)", "translate(0.0px, 0.0px)"), (
+                    f"Joystick knob did not reset after lostpointercapture: {knob_t}"
+                )
 
                 # Verify canvas actually painted non-black pixels
                 non_black = page.evaluate("""() => {
@@ -203,8 +249,31 @@ def run_tests():
                 }""")
                 assert non_black > 5, f"HUD canvas appears empty ({non_black} non-zero alpha samples)"
 
+                # Expert mode crash -> Game Over UI sync (HP=0%, explosion completes, retry works)
+                page.click("#btn-pause")
+                page.click("#btn-to-menu")
+                page.click('button[data-assist="expert"]')
+                page.uncheck("#opt-start-autopilot")
+                page.click("#btn-start")
+                page.wait_for_function("() => window.__SKY_FALCON__.getState().phase === 'playing'", timeout=5000)
+                page.keyboard.down("KeyS")
+                try:
+                    page.wait_for_function("() => window.__SKY_FALCON__.getState().phase === 'gameover'", timeout=12000)
+                finally:
+                    page.keyboard.up("KeyS")
+                assert page.locator("#hud-hp").inner_text() == "0%", (
+                    f"Expected 0% HP on gameover, got {page.locator('#hud-hp').inner_text()}"
+                )
+                page.wait_for_function(
+                    "() => window.__SKY_FALCON__.getState().sceneStats.explosions === 0",
+                    timeout=15000,
+                )
+                page.click("#btn-retry")
+                page.wait_for_function("() => window.__SKY_FALCON__.getState().phase === 'playing'", timeout=5000)
+                assert page.evaluate("() => window.__SKY_FALCON__.getState().alive") is True
+
                 ctx_desk.close()
-                print("PASS: Desktop (1280x720) gameplay, autopilot, camera, weapons, HUD verified")
+                print("PASS: Desktop (1280x720) gameplay, autopilot, camera, weapons, pause/Enter, gameover, HUD verified")
 
                 # 2. Smartphone Portrait (390x844, touch)
                 ctx_mob = browser.new_context(
@@ -296,35 +365,48 @@ def run_tests():
                 ctx_mob.close()
                 print("PASS: Smartphone Portrait (390x844) layout, virtual joystick, autopilot, touch weapons verified")
 
-                # 3. Small Smartphone Portrait (360x740, touch)
-                ctx_sm = browser.new_context(
-                    viewport={"width": 360, "height": 740},
-                    has_touch=True,
-                    is_mobile=True,
-                )
-                sp = ctx_sm.new_page()
-                sp.on("pageerror", lambda err: errors.append(f"[small-portrait pageerror] {err}"))
-                sp.on("console", lambda msg: errors.append(f"[small-portrait console.{msg.type}] {msg.text}") if msg.type == "error" else None)
-
-                sp.goto(url, wait_until="networkidle")
-                sp.check("#opt-start-autopilot")
-                sp.locator("#btn-start").scroll_into_view_if_needed()
-                sp.click("#btn-start")
-                sp.wait_for_timeout(350)
-                for sel, lbl in [
-                    ("#joystick-zone", "Joystick"),
-                    ("#btn-cannon", "Cannon Button"),
-                    ("#btn-missile", "Missile Button"),
-                    ("#btn-boost", "Boost Button"),
-                    ("#btn-autopilot", "Autopilot Button"),
+                # 3. Realistic Mobile Portrait & Tablet Viewports (including browser address-bar heights)
+                for p_name, p_vp in [
+                    ("Small Portrait 360x740", {"width": 360, "height": 740}),
+                    ("Android Chrome Portrait 360x610", {"width": 360, "height": 610}),
+                    ("iPhone SE Safari Portrait 375x553", {"width": 375, "height": 553}),
+                    ("iPhone 14 Safari Portrait 390x664", {"width": 390, "height": 664}),
+                    ("Compact Phone 320x568", {"width": 320, "height": 568}),
+                    ("Tablet Portrait 768x1024", {"width": 768, "height": 1024}),
                 ]:
-                    assert_in_viewport(sp, sel, f"Small Portrait {lbl}")
-                assert_no_hud_overlaps(sp, "Small Portrait 360x740")
-                ctx_sm.close()
-                print("PASS: Small Smartphone Portrait (360x740) zero-overlap HUD & controls verified")
+                    ctx_sm = browser.new_context(
+                        viewport=p_vp,
+                        has_touch=True,
+                        is_mobile=True,
+                    )
+                    sp = ctx_sm.new_page()
+                    sp.on("pageerror", lambda err, pn=p_name: errors.append(f"[{pn} pageerror] {err}"))
+                    sp.on("console", lambda msg, pn=p_name: errors.append(f"[{pn} console.{msg.type}] {msg.text}") if msg.type == "error" else None)
 
-                # 4. Smartphone Landscape (844x390 & 667x375, touch)
-                for l_name, l_vp in [("844x390", {"width": 844, "height": 390}), ("667x375", {"width": 667, "height": 375})]:
+                    sp.goto(url, wait_until="networkidle")
+                    sp.check("#opt-start-autopilot")
+                    sp.locator("#btn-start").scroll_into_view_if_needed()
+                    sp.click("#btn-start")
+                    sp.wait_for_timeout(350)
+                    for sel, lbl in [
+                        ("#joystick-zone", "Joystick"),
+                        ("#btn-cannon", "Cannon Button"),
+                        ("#btn-missile", "Missile Button"),
+                        ("#btn-boost", "Boost Button"),
+                        ("#btn-autopilot", "Autopilot Button"),
+                    ]:
+                        assert_in_viewport(sp, sel, f"{p_name} {lbl}")
+                    assert_no_hud_overlaps(sp, p_name)
+                    ctx_sm.close()
+                    print(f"PASS: {p_name} zero-overlap HUD & controls verified")
+
+                # 4. Smartphone Landscape (including Safari/Chrome address-bar heights) + Gyro activation
+                for l_name, l_vp in [
+                    ("844x390", {"width": 844, "height": 390}),
+                    ("844x315", {"width": 844, "height": 315}),
+                    ("667x375", {"width": 667, "height": 375}),
+                    ("667x300", {"width": 667, "height": 300}),
+                ]:
                     ctx_land = browser.new_context(
                         viewport=l_vp,
                         has_touch=True,
@@ -350,13 +432,17 @@ def run_tests():
                         assert_in_viewport(lp, sel, f"Mobile Landscape {l_name} {lbl}")
                     assert_no_hud_overlaps(lp, f"Mobile Landscape {l_name}")
 
-                    # Synthetic DeviceOrientationEvent test
+                    # Gyro activation + tremor immunity under autopilot
                     lp.click("#btn-gyro")
+                    lp.wait_for_function("() => window.__SKY_FALCON__.getState().inputState.gyroEnabled === true", timeout=3000)
                     lp.evaluate("""() => {
                         window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { beta: 10, gamma: 20 }));
-                        window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { beta: 25, gamma: 35 }));
+                        window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { beta: 12, gamma: 22 }));
                     }""")
-                    lp.wait_for_timeout(120)
+                    lp.wait_for_timeout(150)
+                    assert lp.evaluate("() => window.__SKY_FALCON__.getState().autopilot") is True, (
+                        f"Small gyro tremor unexpectedly disabled autopilot in {l_name}"
+                    )
 
                     ctx_land.close()
                     print(f"PASS: Smartphone Landscape ({l_name}) responsive HUD, zero-overlap radar & gyro verified")
@@ -364,8 +450,9 @@ def run_tests():
             finally:
                 browser.close()
     finally:
-        httpd.shutdown()
-        httpd.server_close()
+        if httpd is not None:
+            httpd.shutdown()
+            httpd.server_close()
 
     if errors:
         print("ERRORS DETECTED:", file=sys.stderr)
@@ -377,4 +464,7 @@ def run_tests():
 
 
 if __name__ == "__main__":
-    run_tests()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--url", default=None, help="Verify a live deployed URL instead of local dist/")
+    args = parser.parse_args()
+    run_tests(args.url)

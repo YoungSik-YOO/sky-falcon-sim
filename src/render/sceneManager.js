@@ -15,15 +15,17 @@ export class SceneManager {
       antialias: true,
       powerPreference: 'high-performance'
     });
+    this.viewportWidth = canvas.clientWidth || window.innerWidth;
+    this.viewportHeight = canvas.clientHeight || window.innerHeight;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.renderer.setSize(this.viewportWidth, this.viewportHeight, false);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
 
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.FogExp2(0x8ec3e8, 0.00022);
 
-    this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.5, 16000);
+    this.camera = new THREE.PerspectiveCamera(64, this.viewportWidth / this.viewportHeight, 0.5, 16000);
     this.cameraMode = 'chase'; // 'chase' | 'cockpit' | 'orbit'
     this.cameraShake = 0;
 
@@ -834,8 +836,11 @@ export class SceneManager {
   }
 
   resize() {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const w = this.canvas.clientWidth || window.innerWidth;
+    const h = this.canvas.clientHeight || window.innerHeight;
+    if (w <= 0 || h <= 0) return;
+    this.viewportWidth = w;
+    this.viewportHeight = h;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -1202,8 +1207,8 @@ export class SceneManager {
    */
   projectToScreen(worldPos) {
     const v = worldPos.clone().project(this.camera);
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const w = this.viewportWidth || window.innerWidth;
+    const h = this.viewportHeight || window.innerHeight;
     return {
       x: (v.x * 0.5 + 0.5) * w,
       y: (-v.y * 0.5 + 0.5) * h,

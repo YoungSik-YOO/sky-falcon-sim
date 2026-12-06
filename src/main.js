@@ -40,7 +40,9 @@ class SkyFalconGame {
       hudCanvas: document.getElementById('hud-canvas'),
       hudUi: document.getElementById('hud-ui'),
       hudHeaderStack: document.querySelector('.hud-header-stack'),
+      missionCard: document.querySelector('.mission-card'),
       topActions: document.querySelector('.top-actions'),
+      hudBanners: document.querySelector('.hud-banners'),
       controlsLayer: document.querySelector('.controls-layer'),
       startScreen: document.getElementById('start-screen'),
       pauseScreen: document.getElementById('pause-screen'),
@@ -126,10 +128,14 @@ class SkyFalconGame {
     this._bindUI();
     this._refreshBestScore();
 
-    window.addEventListener('resize', () => {
+    const handleViewportResize = () => {
       this.sceneManager.resize();
       this.hudRenderer.resize();
-    });
+      this.input.recalibrateGyro();
+    };
+    window.addEventListener('resize', handleViewportResize);
+    window.addEventListener('orientationchange', handleViewportResize);
+    window.visualViewport?.addEventListener('resize', handleViewportResize);
 
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && this.phase === 'playing') {
@@ -148,6 +154,7 @@ class SkyFalconGame {
         frameCount: this.frameCount,
         score: this.combat.score,
         stage: this.combat.stage,
+        missileCooldown: Number(this.combat.missileCooldown.toFixed(2)),
         hp: this.aircraft.hp,
         alive: this.aircraft.alive,
         telemetry: { ...this.aircraft.telemetry },
@@ -209,18 +216,21 @@ class SkyFalconGame {
       this.startGame();
     });
 
-    // HUD 상단 액션 버튼
-    this.els.btnAutopilot.addEventListener('click', () => {
+    // HUD 상단 액션 버튼 (클릭 후 포커스 해제로 Enter/Space 비행 조작 충돌 방지)
+    this.els.btnAutopilot.addEventListener('click', (e) => {
+      e.currentTarget.blur();
       this.sound.unlock();
       this.toggleAutopilot();
     });
 
-    this.els.btnCamera.addEventListener('click', () => {
+    this.els.btnCamera.addEventListener('click', (e) => {
+      e.currentTarget.blur();
       this.sound.unlock();
       this.cycleCamera();
     });
 
-    this.els.btnGyro.addEventListener('click', async () => {
+    this.els.btnGyro.addEventListener('click', async (e) => {
+      e.currentTarget.blur();
       this.sound.unlock();
       const result = await this.input.toggleGyro();
       const active = Boolean(result.enabled);
@@ -238,13 +248,15 @@ class SkyFalconGame {
       }
     });
 
-    this.els.btnMute.addEventListener('click', () => {
+    this.els.btnMute.addEventListener('click', (e) => {
+      e.currentTarget.blur();
       this.sound.unlock();
       const muted = this.sound.toggleMute();
       this.els.btnMute.textContent = muted ? '🔇' : '🔊';
     });
 
-    this.els.btnPause.addEventListener('click', () => {
+    this.els.btnPause.addEventListener('click', (e) => {
+      e.currentTarget.blur();
       if (this.phase === 'playing') this.pauseGame();
     });
 
@@ -256,6 +268,7 @@ class SkyFalconGame {
     this.els.btnGameoverMenu.addEventListener('click', () => this.returnToMenu());
 
     // 키보드 단축키 콜백 연결
+    this.input.callbacks.isPlaying = () => this.phase === 'playing';
     this.input.callbacks.onUserGesture = () => this.sound.unlock();
     this.input.callbacks.onToggleAutopilot = () => {
       if (this.phase === 'playing') this.toggleAutopilot();
@@ -274,7 +287,11 @@ class SkyFalconGame {
   }
 
   startGame() {
+    if (document.activeElement && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
     this.input.reset();
+    this.input.recalibrateGyro();
     this.aircraft = createAircraftState();
     this.combat = createCombatState(this.selectedMode);
     this.sceneManager.resetForSortie(this.aircraft);
@@ -308,6 +325,11 @@ class SkyFalconGame {
 
   resumeGame() {
     if (this.phase !== 'paused') return;
+    if (document.activeElement && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
+    this.input.reset();
+    this.input.recalibrateGyro();
     this.phase = 'playing';
     this.lastTime = performance.now();
     this.els.pauseScreen.classList.add('hidden');
@@ -330,6 +352,8 @@ class SkyFalconGame {
   triggerGameOver(reasonText) {
     this.input.reset();
     this.phase = 'gameover';
+    this._syncDomHud(null, '');
+    this.hudRenderer.ctx.clearRect(0, 0, this.hudRenderer.width, this.hudRenderer.height);
     const best = saveBestScore(this.combat.score);
     this.els.gameoverTitle.textContent = '비행 종료';
     this.els.gameoverReason.textContent = reasonText;
@@ -464,9 +488,15 @@ class SkyFalconGame {
       return;
     }
 
-    if (this.phase === 'paused' || this.phase === 'gameover') {
+    if (this.phase === 'paused') {
       this.sound.updateEngine(this.aircraft, this.combat, true, dt);
       this.sceneManager.updateAndRender(this.aircraft, this.combat, 0.0001);
+      return;
+    }
+
+    if (this.phase === 'gameover') {
+      this.sound.updateEngine(this.aircraft, this.combat, true, dt);
+      this.sceneManager.updateAndRender(this.aircraft, this.combat, dt);
       return;
     }
 
@@ -547,14 +577,20 @@ class SkyFalconGame {
     this.sceneManager.updateAndRender(this.aircraft, this.combat, dt);
     this._syncDomHud(activeTarget, autopilotStatus);
     const headerRect = this.els.hudHeaderStack?.getBoundingClientRect();
+    const missionRect = this.els.missionCard?.getBoundingClientRect();
     const actionsRect = this.els.topActions?.getBoundingClientRect();
+    const bannersRect = this.els.hudBanners?.getBoundingClientRect();
     const controlsRect = this.els.controlsLayer?.getBoundingClientRect();
+    const hasVisibleBanners = Boolean(bannersRect && bannersRect.height > 1);
     this.hudRenderer.render(this.aircraft, this.combat, this.sceneManager, {
       dt,
       activeTarget,
       hudLayout: {
         headerBottom: headerRect ? headerRect.bottom : 120,
+        missionRight: missionRect ? missionRect.right : 240,
+        topActionsLeft: actionsRect ? actionsRect.left : window.innerWidth - 340,
         topActionsBottom: actionsRect ? actionsRect.bottom : 48,
+        bannersTop: hasVisibleBanners ? bannersRect.top : null,
         bottomControlsTop: controlsRect ? controlsRect.top : window.innerHeight - 140
       }
     });
