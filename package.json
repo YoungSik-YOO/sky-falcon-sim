@@ -1,0 +1,20 @@
+{
+  "name": "sky-falcon-sim",
+  "version": "1.0.0",
+  "description": "웹과 스마트폰에서 반응형으로 동작하는 3D 전투기 시뮬레이션 게임 (Three.js + 자동 운전 서포트)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "three": "^0.174.0"
+  },
+  "devDependencies": {
+    "vite": "^6.2.0",
+    "vitest": "^3.0.9"
+  }
+}

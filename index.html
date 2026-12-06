@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#071324" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23071324'/%3E%3Cpath d='M32 8L38 26L56 36L56 41L38 36L36 50L44 55L44 58L32 54L20 58L20 55L28 50L26 36L8 41L8 36L26 26Z' fill='%2338bdf8'/%3E%3C/svg%3E" />
+  <title>스카이 팰컨 KF-X — 3D 전투기 시뮬레이터</title>
+  <link rel="stylesheet" href="./src/styles.css" />
+</head>
+<body>
+  <!-- 3D WebGL 캔버스 & 60fps HUD 오버레이 캔버스 -->
+  <canvas id="game-canvas" aria-label="3D 전투기 비행 화면"></canvas>
+  <canvas id="hud-canvas" aria-hidden="true"></canvas>
+
+  <!-- 인게임 UI 오버레이 -->
+  <div id="hud-ui" class="hud-ui hidden">
+    <!-- 상단 바 + 배너 스택 (흐름형 배치로 모바일/데스크톱 겹침 원천 차단) -->
+    <div class="hud-header-stack">
+      <header class="hud-top">
+        <div class="mission-card">
+          <div class="mission-title-row">
+            <span id="stage-badge" class="badge badge-sky">1단계</span>
+            <strong id="mission-title">스카이 링 비행 훈련</strong>
+          </div>
+          <div id="mission-sub" class="mission-sub">빛나는 링 5개를 통과하세요!</div>
+          <div class="stats-row">
+            <span>점수 <strong id="hud-score">0</strong></span>
+            <span>체력 <strong id="hud-hp">100%</strong></span>
+            <span id="hud-combo" class="combo-pill hidden">x2 콤보!</span>
+          </div>
+          <div class="hp-bar-track">
+            <div id="hud-hp-bar" class="hp-bar-fill"></div>
+          </div>
+        </div>
+
+        <div class="top-actions">
+          <button id="btn-autopilot" class="pill-btn pill-autopilot" type="button" aria-pressed="false">
+            <span class="dot"></span>
+            <span id="autopilot-label">자동비행 OFF</span>
+          </button>
+          <button id="btn-camera" class="pill-btn" type="button">시점: 3인칭</button>
+          <button id="btn-gyro" class="pill-btn mobile-only" type="button" aria-pressed="false">기울기 OFF</button>
+          <button id="btn-mute" class="pill-btn icon-btn" type="button" title="소리 켜기/끄기">🔊</button>
+          <button id="btn-pause" class="pill-btn icon-btn" type="button" title="일시정지">⏸</button>
+        </div>
+      </header>
+
+      <!-- 경보 / 자동비행 상태 배너 (항상 상단 바 아래에 순서대로 정렬) -->
+      <div class="hud-banners">
+        <div id="autopilot-banner" class="autopilot-banner hidden">
+          ✈ 자동 운전 서포트 작동 중 — 조종간을 움직이면 언제든 수동으로 전환할 수 있습니다
+        </div>
+        <div id="alert-banner" class="alert-banner hidden" role="status" aria-live="polite"></div>
+      </div>
+    </div>
+
+    <!-- 하단 조종 영역 (스마트폰 터치 컨트롤 + 데스크톱 안내/퀵바) -->
+    <div class="controls-layer">
+      <!-- 좌측: 스로틀 + 가상 조이스틱 -->
+      <div class="left-controls">
+        <div class="throttle-box">
+          <span class="ctrl-label">엔진</span>
+          <input id="throttle-slider" class="throttle-slider" type="range" min="0" max="100" value="62" orient="vertical" aria-label="엔진 스로틀" />
+          <span id="throttle-val" class="ctrl-val">62%</span>
+        </div>
+
+        <div id="joystick-zone" class="joystick-zone" aria-label="비행 조종 스틱">
+          <div class="joystick-ring">
+            <span id="dir-hint-up" class="dir-hint dir-up">상승</span>
+            <span id="dir-hint-down" class="dir-hint dir-down">하강</span>
+            <span class="dir-hint dir-left">좌회전</span>
+            <span class="dir-hint dir-right">우회전</span>
+          </div>
+          <div id="joystick-knob" class="joystick-knob"></div>
+        </div>
+      </div>
+
+      <!-- 데스크톱 하단 키보드 요약 바 -->
+      <div class="desktop-hints">
+        <span><kbd>WASD</kbd> / <kbd>↑↓←→</kbd> 조종</span>
+        <span><kbd>Space</kbd> 기관포</span>
+        <span><kbd>F</kbd> 미사일</span>
+        <span><kbd>B</kbd> 부스터</span>
+        <span><kbd>G</kbd> 자동비행</span>
+        <span><kbd>C</kbd> 조종석 시점</span>
+      </div>
+
+      <!-- 우측: 무장 및 부스터 액션 버튼 -->
+      <div class="right-controls">
+        <div class="boost-meter-wrap">
+          <span class="ctrl-label">애프터버너</span>
+          <div class="boost-track">
+            <div id="boost-bar" class="boost-fill"></div>
+          </div>
+        </div>
+
+        <div class="action-buttons">
+          <button id="btn-boost" class="action-btn btn-boost" type="button">
+            <strong>부스터</strong>
+            <span>MACH+</span>
+          </button>
+          <button id="btn-missile" class="action-btn btn-missile" type="button">
+            <strong>미사일</strong>
+            <span id="missile-count">12발</span>
+          </button>
+          <button id="btn-cannon" class="action-btn btn-cannon" type="button">
+            <strong>기관포</strong>
+            <span>연사</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 시작 화면 (타이틀 + 난이도/모드 선택) -->
+  <section id="start-screen" class="modal-screen">
+    <div class="modal-card start-card">
+      <div class="hero-badge">OPEN-SOURCE THREE.JS 3D FLIGHT SIM</div>
+      <h1 class="game-title">스카이 팰컨 <span>KF-X</span></h1>
+      <p class="game-desc">
+        푸른 바다와 화산섬 상공을 가르는 초음속 전투기 시뮬레이터!<br />
+        <strong>자동 운전 서포트</strong>로 초등학생도 쉽고 멋지게 조종할 수 있습니다.
+      </p>
+
+      <div class="option-group">
+        <div class="option-title">1. 비행 모드 선택</div>
+        <div class="choice-row" id="mode-choices">
+          <button type="button" class="choice-btn active" data-mode="mission">
+            <strong>미션 비행</strong>
+            <span>링 훈련 → 드론 → 공중전</span>
+          </button>
+          <button type="button" class="choice-btn" data-mode="free">
+            <strong>자유 비행</strong>
+            <span>섬과 항공모함 상공 탐험</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="option-group">
+        <div class="option-title">2. 조종 난이도 &amp; 자동 서포트</div>
+        <div class="choice-row three-col" id="assist-choices">
+          <button type="button" class="choice-btn active" data-assist="easy">
+            <strong>쉬움 (추천)</strong>
+            <span>자동 수평 · 충돌 방지 · 조준 보조</span>
+          </button>
+          <button type="button" class="choice-btn" data-assist="medium">
+            <strong>보통</strong>
+            <span>충돌 방지 · 약한 수평 보조</span>
+          </button>
+          <button type="button" class="choice-btn" data-assist="expert">
+            <strong>전문가</strong>
+            <span>풀 수동 · 360° 곡예 비행</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="toggle-strip">
+        <label class="switch-label">
+          <input id="opt-start-autopilot" type="checkbox" />
+          <span>출격 시 <strong>자동 비행(오토파일럿)</strong> 켜고 시작하기</span>
+        </label>
+        <label class="switch-label">
+          <input id="opt-invert-pitch" type="checkbox" />
+          <span>실제 비행기 조종간 방식 (아래로 당기면 상승)</span>
+        </label>
+      </div>
+
+      <div class="best-score-row">
+        최고 기록: <strong id="start-best-score">0</strong> 점
+      </div>
+
+      <button id="btn-start" class="primary-cta" type="button">
+        ✈ 출격하기 (FLY NOW)
+      </button>
+    </div>
+  </section>
+
+  <!-- 일시정지 모달 -->
+  <section id="pause-screen" class="modal-screen hidden">
+    <div class="modal-card compact-card">
+      <h2>비행 일시정지</h2>
+      <div class="toggle-strip">
+        <label class="switch-label">
+          <input id="pause-invert-pitch" type="checkbox" />
+          <span>실제 비행기 조종간 방식 (아래=상승)</span>
+        </label>
+      </div>
+      <div class="modal-btn-col">
+        <button id="btn-resume" class="primary-cta" type="button">비행 계속하기</button>
+        <button id="btn-restart-pause" class="secondary-cta" type="button">처음부터 다시 출격</button>
+        <button id="btn-to-menu" class="secondary-cta" type="button">메인 화면으로</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 게임 오버 / 결과 모달 -->
+  <section id="gameover-screen" class="modal-screen hidden">
+    <div class="modal-card compact-card">
+      <div class="hero-badge badge-danger">SORTIE ENDED</div>
+      <h2 id="gameover-title">비행 종료</h2>
+      <p id="gameover-reason" class="game-desc">기체가 손상되어 비상 탈출했습니다.</p>
+      <div class="result-grid">
+        <div><span>최종 점수</span><strong id="res-score">0</strong></div>
+        <div><span>격추 수</span><strong id="res-kills">0</strong></div>
+        <div><span>링 통과</span><strong id="res-rings">0</strong></div>
+        <div><span>최고 기록</span><strong id="res-best">0</strong></div>
+      </div>
+      <div class="modal-btn-col">
+        <button id="btn-retry" class="primary-cta" type="button">✈ 다시 출격하기</button>
+        <button id="btn-gameover-menu" class="secondary-cta" type="button">메인 화면으로</button>
+      </div>
+    </div>
+  </section>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
